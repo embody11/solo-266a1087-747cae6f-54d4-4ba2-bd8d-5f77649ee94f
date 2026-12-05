@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments / local bootstrap
+.venv/
+.venv-*/
+.build/
+get-pip.py
+
+# Runtime / OS
+*.log
+.DS_Store
+
+# Editor
+.vscode/
+.idea/

@@ -1,0 +1,10 @@
+[project]
+name = "manual-vector-search"
+version = "1.0.0"
+description = "Online encoder replacement for an operations-manual vector retrieval service (FastAPI + NumPy)"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra -q"
