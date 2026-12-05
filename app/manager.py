@@ -31,9 +31,11 @@ import time
 from dataclasses import dataclass
 
 from .controls import RebuildControls, RebuildInjectedError
+from .config import settings
 from .encoders import EncoderRegistry, UnknownEncoderError
 from .index import IndexSnapshot, RebuildCandidate
 from .jobs import JOB_SUCCEEDED, RebuildJob, UpgradeInProgress
+from .search_cache import SearchScoreCache
 from .store import DocumentStore, MutationEvent
 
 logger = logging.getLogger("manual_search.manager")
@@ -51,6 +53,8 @@ class SearchOutcome:
     hits: list
     snapshot: IndexSnapshot
     took_ms: float
+    #: 缓存命中 / 补算计数（仅进程内观测，不进入 HTTP 响应）。
+    cache_info: dict | None = None
 
     @property
     def encoder_version(self) -> str:
@@ -81,6 +85,12 @@ class UpgradeManager:
         self._jobs: list[RebuildJob] = []
         self._latest_job: RebuildJob | None = None
 
+        # /api/search 搜索词缓存：LRU 最多 32 个词，复用查询向量与全量
+        # 手册分数；快照推进后只对新增/改动手册补算（见 search_cache.py）。
+        self.search_cache = SearchScoreCache(max_terms=settings.search_cache_max_terms)
+        # 简短别名，方便测试 / 运维脚本直接访问。
+        self._cache = self.search_cache
+
         # 文档提交 -> 当前在线索引的增量维护。
         store.add_listener(self._on_store_event)
 
@@ -95,9 +105,21 @@ class UpgradeManager:
     def search(self, query: str, top_k: int = 5) -> SearchOutcome:
         started = time.perf_counter()
         snapshot = self._serving  # 关键：整次查询钉住同一份快照
-        hits = snapshot.search(query, top_k)
+        cached = self.search_cache.search(snapshot, query, top_k)
         took_ms = (time.perf_counter() - started) * 1000.0
-        return SearchOutcome(query=query, hits=hits, snapshot=snapshot, took_ms=took_ms)
+        return SearchOutcome(
+            query=query,
+            hits=cached.hits,
+            snapshot=snapshot,
+            took_ms=took_ms,
+            cache_info={
+                "term_existed": cached.term_existed,
+                "query_encoded": cached.query_encoded,
+                "board_hit": cached.board_hit,
+                "docs_computed": cached.docs_computed,
+                "docs_reused": cached.docs_reused,
+            },
+        )
 
     def status(self) -> dict:
         snap = self._serving
@@ -118,8 +140,17 @@ class UpgradeManager:
         with self._serving_lock:
             current = self._serving
             updated = current.apply_event(event)
-            if updated is not current:
+            changed = updated is not current
+            if changed:
                 self._serving = updated
+
+        if changed:
+            # 指针已推进到新快照：为缓存中仍保留的搜索词增量补算分数
+            # （只算新增 / 改动手册；撤稿仅移除）。缓存故障不得影响写路径。
+            try:
+                self.search_cache.on_snapshot_published(current, updated)
+            except Exception:  # noqa: BLE001
+                logger.exception("搜索缓存增量更新失败 seq=%s", event.seq)
 
     # -- 升级发起 -----------------------------------------------------------
 
@@ -169,6 +200,8 @@ class UpgradeManager:
             self._serving = IndexSnapshot.from_view(
                 self.registry.get("v1"), self.store.snapshot()
             )
+        # 文档库回到种子状态，搜索词缓存及其计数一并清空。
+        self.search_cache.clear()
         with self._job_lock:
             self._jobs.clear()
             self._latest_job = None
@@ -304,6 +337,8 @@ class UpgradeManager:
         # 切换前故障点 / 暂停点（不在任何锁内，暂停不会阻塞文档提交）。
         self.controls.before_finalize()
 
+        old_snapshot: IndexSnapshot | None = None
+        new_snapshot: IndexSnapshot | None = None
         with self.store.lock:
             # RLock 可重入：snapshot() 会再次获取同一把锁。
             view = self.store.snapshot()
@@ -319,6 +354,14 @@ class UpgradeManager:
             with self._serving_lock:
                 old_snapshot = self._serving
                 self._serving = new_snapshot
+
+        # 指针已原子切换。锁外推进搜索缓存：换编码器时为每个缓存词用新版
+        # 重新编码并对全部手册打分；同编码器则只补算新增/改动手册。
+        # 此调用失败不影响切换结果与在线服务（查询路径还有懒构建兜底）。
+        try:
+            self.search_cache.on_snapshot_published(old_snapshot, new_snapshot)
+        except Exception:  # noqa: BLE001
+            logger.exception("切换后搜索缓存推进失败 job=%s", job.id)
 
         job.set_progress(
             cutover_seq=view.seq,

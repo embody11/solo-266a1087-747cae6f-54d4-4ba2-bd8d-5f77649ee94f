@@ -106,6 +106,8 @@ def create_app() -> FastAPI:
                 "upgrade": "POST /admin/upgrade",
                 "retry": "POST /admin/upgrade/retry",
                 "upgrade_status": "GET /admin/upgrade",
+                "search_cache_stats": "GET /admin/search/cache",
+                "search_cache_clear": "POST /admin/search/cache/clear",
                 "test_controls": "POST /admin/test/controls",
                 "reset": "POST /admin/reset",
                 "docs_ui": "/docs",
@@ -231,6 +233,16 @@ def create_app() -> FastAPI:
         if job is None:
             raise HTTPException(status_code=404, detail=f"任务不存在: {job_id}")
         return job.as_dict(log_limit=200)
+
+    @app.get("/admin/search/cache", tags=["admin"])
+    def search_cache_stats() -> dict:
+        """搜索词缓存状态与打分计数（核对复用 / 增量补算手册数用）。"""
+        return manager.search_cache.stats_dict()
+
+    @app.post("/admin/search/cache/clear", tags=["admin"])
+    def clear_search_cache() -> dict:
+        """清空搜索词缓存与计数（不影响文档库与在线快照）。"""
+        return manager.search_cache.clear()
 
     @app.post("/admin/reset", tags=["admin"])
     def reset_state() -> dict:

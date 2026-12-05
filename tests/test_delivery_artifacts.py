@@ -23,9 +23,12 @@ def test_required_delivery_files_exist():
         "app/index.py",
         "app/manager.py",
         "app/controls.py",
+        "app/search_cache.py",
         "examples/api_demo.py",
         "examples/api_demo.sh",
+        "examples/search_cache_walkthrough.sh",
         "scripts/run_selftest.sh",
+        "tests/test_search_cache.py",
     ]:
         assert (ROOT / rel).exists(), f"缺少交付文件 {rel}"
 

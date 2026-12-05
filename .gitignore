@@ -6,8 +6,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Virtual environments / local bootstrap
-.venv/
+# Virtual environments / local bootstrap（.venv 不带尾斜杠，
+# 同时覆盖真实目录与指向 venv 的符号链接）
+.venv
 .venv-*/
 .build/
 get-pip.py
